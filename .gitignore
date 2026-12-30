@@ -1,0 +1,29 @@
+﻿# Build outputs (CMake / Ninja / GCC)
+firmware/build/
+build/
+*.o
+*.d
+*.elf
+*.bin
+*.hex
+*.map
+*.lst
+*.su
+*.cyclo
+compile_commands.json
+
+# Python / Visualizer
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+visualizer/node_modules/
+visualizer/dist/
+
+# IDE / OS clutter
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+.DS_Store
+Thumbs.db
+*.tmp
