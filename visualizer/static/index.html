@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>risc16-vm live datapath</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans+Condensed:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#10151d;--panel:#19212c;--line:#334155;--text:#e2e8f0;--dim:#8b9bb0;--data:#22d3ee;--ctl:#fbbf24;--alu:#34d399;--mem:#fb4d6d}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px "IBM Plex Mono",monospace}
+header{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px;border-bottom:1px solid var(--line)}
+h1{font:700 22px "IBM Plex Sans Condensed",sans-serif;margin:0 12px 0 0}
+h2{font:500 16px "IBM Plex Sans Condensed",sans-serif;margin:0 0 6px}
+button,select{font:inherit;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:4px;padding:6px 10px}
+button:hover{border-color:var(--data)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:12px;padding:12px}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+section{background:var(--panel);border-radius:6px;padding:10px;margin-bottom:12px}
+.scroll{overflow-x:auto}svg{width:100%;min-width:640px}
+svg rect{fill:var(--bg);stroke:var(--line);stroke-width:2}
+svg text{fill:var(--text);font-size:14px;text-anchor:middle}
+svg .v{fill:var(--dim);font-size:12px}
+.w{fill:none;stroke:var(--line);stroke-width:2}
+.w.on{stroke:var(--c);stroke-width:5;stroke-linecap:round;stroke-dasharray:2 12;animation:flow .5s linear infinite}
+@keyframes flow{to{stroke-dashoffset:-14}}
+.d{--c:var(--data)}.c{--c:var(--ctl)}.a{--c:var(--alu)}.m{--c:var(--mem)}
+g.on rect{stroke:var(--c)}
+#led.lit{fill:var(--mem);filter:drop-shadow(0 0 10px var(--mem))}
+table{width:100%;border-collapse:collapse}td{padding:2px 6px}td+td{text-align:right}
+tr.hit{animation:flash .8s}@keyframes flash{from{background:var(--alu);color:var(--bg)}}
+.pill{display:inline-block;padding:2px 12px;border:1px solid var(--line);border-radius:99px;margin-right:4px}
+.pill.on{background:var(--ctl);color:var(--bg)}
+#dis{height:220px;overflow:auto;white-space:pre}#dis div.now{background:var(--line);color:var(--ctl)}
+#err{color:var(--mem);width:100%}#err:empty{display:none}
+.bar{height:8px;background:var(--bg)}.bar i{display:block;height:100%;width:0;background:var(--alu)}
+@media(prefers-reduced-motion:reduce){*{animation:none!important}}
+</style></head><body>
+<header>
+<h1>risc16-vm</h1>
+<select id="mode" aria-label="Mode"><option value="mock">Mock Mode</option><option value="live">Live Hardware</option></select>
+<select id="port" aria-label="Serial port"></select><button id="connect">Connect</button>
+<button data-c="step">Step (S)</button><button data-c="run">Run (R)</button><button data-c="pause">Pause (P)</button><button data-c="reset">Reset (T)</button>
+<label>Mock speed <input id="hz" type="range" min="1" max="30" value="4"> <span id="hzv">4 Hz</span></label>
+<label>Load .bin <input id="file" type="file" accept=".bin"></label>
+<span class="pill">Cycle <b id="cyc">0</b></span><span id="state"></span>
+<div id="err" role="alert"></div>
+</header>
+<main><div>
+<section class="scroll"><svg viewBox="0 0 900 430" role="img" aria-label="CPU datapath">
+<g id="wires"></g><g id="blocks"></g><circle id="led" cx="835" cy="80" r="12" style="fill:var(--line)"/>
+</svg></section>
+<section><h2>Instruction at PC</h2><div id="enc"></div></section>
+<section><h2>Program</h2><div id="dis"></div></section>
+</div><div>
+<section><h2>Registers</h2><table id="regs"></table></section>
+<section><h2>Flags</h2><div id="flags"></div></section>
+<section><h2>Memory and cache</h2><div id="mem"></div><p id="cache"></p><div class="bar"><i id="rate"></i></div></section>
+</div></main>
+<script>
+const $=id=>document.getElementById(id), hex=(v,n=4)=>'0x'+v.toString(16).toUpperCase().padStart(n,'0');
+const blocks={pc:[20,50,110,'PC'],imem:[180,50,150,'Instruction Memory'],ir:[390,50,150,'IR / Decoder'],flags:[600,50,100,'FLAGS'],mmio:[740,50,150,'PC13 LED'],
+ rf:[180,260,170,'Register File'],alu:[440,260,110,'ALU'],dmem:[690,260,180,'DMEM / Cache']};
+const wires={pc_imem:['d','M130 80H180'],imem_ir:['d','M330 80H390'],ir_rf:['c','M420 110V200H300V260'],ir_pc:['c','M465 50V20H75V50'],
+ flags_pc:['c','M650 50V8H50V50'],rf_alu:['d','M350 280H440'],alu_rf:['a','M495 340V385H265V340'],alu_flags:['a','M520 260V180H650V110'],
+ alu_mem:['m','M550 280H690'],rf_mem:['d','M320 340V410H780V340'],mem_rf:['m','M720 340V360H310V340'],mem_led:['m','M780 260V110'],stk:['m','M740 260V230H100V110']};
+$('wires').innerHTML=Object.entries(wires).map(([k,[c,d]])=>`<path id="w_${k}" class="w ${c}" d="${d}"/><text class="v" id="t_${k}"></text>`).join('');
+$('blocks').innerHTML=Object.entries(blocks).map(([k,[x,y,w,n]])=>`<g id="b_${k}"><rect x="${x}" y="${y}" width="${w}" height="${k=='rf'||k=='alu'||k=='dmem'?80:60}" rx="6"/><text x="${x+w/2}" y="${y+25}">${n}</text><text class="v" id="v_${k}" x="${k=='mmio'?x+55:x+w/2}" y="${y+46}"></text></g>`).join('');
+const N=['ADD','SUB','AND','OR','XOR','SHL','SHR','LDI','LDR','STR','BEQ','BNE','JMP','CALL','RET','HALT'];
+const f=w=>({op:w>>12,rd:w>>9&7,rs1:w>>6&7,rs2:w>>3&7,imm:(w&63)-((w&32)<<1),off:w&4095,rel:(w&4095)-((w&2048)<<1)});
+function asm(w,i){const{op,rd,rs1,rs2,imm,off,rel}=f(w),n=N[op]+' ';
+ if(op<5)return n+`R${rd}, R${rs1}, R${rs2}`;if(op<7)return n+`R${rd}, R${rs1}, ${w&15}`;if(op==7)return n+`R${rd}, ${imm}`;
+ if(op<10)return n+`R${rd}, [R${rs1}${imm<0?'':'+'}${imm}]`;if(op<12)return n+hex(i+1+rel&65535,3);if(op<14)return n+hex(off,3);return n}
+let prev=null,prog='',ws;
+const send=o=>ws.readyState==1&&ws.send(JSON.stringify(o));
+function datapath(s){
+ document.querySelectorAll('.on').forEach(e=>e.classList.remove('on'));
+ document.querySelectorAll('[id^=t_]').forEach(e=>e.textContent='');
+ $('v_pc').textContent=hex(s.pc);$('v_ir').textContent=hex(s.ir);$('v_flags').textContent=(s.flags&15).toString(2).padStart(4,'0');
+ $('v_dmem').textContent=s.mem_addr==65535?'idle':hex(s.mem_addr)+' = '+hex(s.mem_val);$('v_mmio').textContent=s.led?'on':'off';
+ $('led').style.fill='';$('led').classList.toggle('lit',!!s.led);if(!s.led)$('led').style.fill='var(--line)';
+ if(!s.cycle)return;
+ const{op,rd,rs1,rs2}=f(s.ir),old=prev&&s.cycle==prev.cycle+1?prev:null,io=s.mem_addr>=0xFF00&&s.mem_addr!=65535;
+ const a=['pc_imem','imem_ir',...(op<5?['ir_rf','rf_alu','alu_flags','alu_rf']:op<7?['ir_rf','rf_alu','alu_rf']:op==7?['ir_rf']:op==8?['ir_rf','rf_alu','alu_mem','mem_rf']:op==9?['ir_rf','rf_alu','alu_mem','rf_mem']:op<12?['flags_pc']:op==12?['ir_pc']:op==13?['ir_pc','stk']:op==14?['stk']:[])];
+ if((op==8||op==9)&&io)a.push('mem_led');
+ const val={pc_imem:old&&hex(old.pc),imem_ir:hex(s.ir),rf_alu:old&&hex(old.regs[rs1])+(op<5?', '+hex(old.regs[rs2]):''),
+  alu_rf:hex(s.regs[rd]),alu_mem:hex(s.mem_addr),rf_mem:hex(s.mem_val),mem_rf:hex(s.mem_val)};
+ for(const k of a){const p=$('w_'+k);p.classList.add('on');if(val[k]){const q=p.getPointAtLength(p.getTotalLength()/2),t=$('t_'+k);t.setAttribute('x',q.x);t.setAttribute('y',q.y-7);t.textContent=val[k]}}
+ const b=['pc','imem','ir'];if(op<10)b.push('rf');if(op<7||op==8||op==9)b.push('alu');if(op==8||op==9||op==13||op==14)b.push('dmem');if(op<2||op==10||op==11)b.push('flags');if(io)b.push('mmio');
+ for(const k of b)$('b_'+k).classList.add('on',k=='alu'?'a':k=='dmem'||k=='mmio'?'m':k=='ir'||k=='flags'?'c':'d');
+}
+function render(s){
+ $('mode').value=s.mode;$('port').disabled=$('connect').disabled=s.mode=='mock';
+ $('err').textContent=s.error;$('cyc').textContent=s.cycle;
+ $('state').textContent=s.halted?'Halted':s.running?'Running':s.mode=='live'&&!s.port?'Not connected':'Paused';
+ if(!prev||s.cycle!=prev.cycle||s.mode!=prev.mode){
+  datapath(s);
+  const rows=[...s.regs.map((v,i)=>['R'+i,v,prev&&prev.regs[i]!=v]),['SP',s.sp,prev&&prev.sp!=s.sp],['PC',s.pc],['IR',s.ir]];
+  $('regs').innerHTML=rows.map(([n,v,h])=>`<tr class="${h?'hit':''}"><td>${n}</td><td>${hex(v)}</td><td>${v}</td></tr>`).join('');
+ }
+ $('v_rf').textContent='R0 to R7';$('v_alu').textContent=s.cycle?N[s.ir>>12]:'';$('v_imem').textContent=s.program.length+' words';
+ $('flags').innerHTML=[...'ZNCV'].map((n,i)=>`<span class="pill ${s.flags>>i&1?'on':''}">${n}</span>`).join('');
+ $('mem').textContent=s.mem_addr==65535?'No access this cycle':`Address ${hex(s.mem_addr)}, value ${hex(s.mem_val)}`;
+ const t=s.hits+s.misses;$('cache').textContent=`Hits ${s.hits}, misses ${s.misses}`;$('rate').style.width=(t?100*s.hits/t:0)+'%';
+ if(prog!=s.program.join()){prog=s.program.join();$('dis').innerHTML=s.program.map((w,i)=>`<div>${hex(i,3)}  ${hex(w)}  ${asm(w,i)}</div>`).join('')}
+ [...$('dis').children].forEach((d,i)=>{d.classList.toggle('now',i==s.pc);if(i==s.pc)$('dis').scrollTop=d.offsetTop-$('dis').offsetTop-90});
+ const w=s.program[s.pc];
+ if(w===undefined)$('enc').textContent='PC is outside the loaded program';else{const b=w.toString(2).padStart(16,'0'),op=w>>12;
+  const parts=op>=10?[['opcode',4],['offset',12]]:op>=7?[['opcode',4],['rd',3],['rs1',3],['imm6',6]]:op>=5?[['opcode',4],['rd',3],['rs1',3],['unused',2],['shift',4]]:[['opcode',4],['rd',3],['rs1',3],['rs2',3],['funct',3]];
+  let p=0;$('enc').innerHTML=`<p>${asm(w,s.pc)} (${hex(w)})</p>`+parts.map(([n,l])=>`<span class="pill">${n} ${b.slice(p,p+=l)}</span>`).join('')}
+ prev=s;
+}
+function connect(){ws=new WebSocket(`${location.protocol=='https:'?'wss':'ws'}://${location.host}/ws`);
+ ws.onmessage=e=>render(JSON.parse(e.data));ws.onclose=()=>{$('err').textContent='Server disconnected. Retrying.';setTimeout(connect,1500)}}
+async function ports(){const l=await(await fetch('/api/ports')).json();$('port').replaceChildren(...(l.length?l.map(p=>new Option(p.device+': '+p.name,p.device)):[new Option('No ports found','')]))}
+$('mode').onchange=e=>{prev=null;send({cmd:'mode',value:e.target.value});ports()};
+$('connect').onclick=()=>send({cmd:'connect',port:$('port').value});
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>send({cmd:b.dataset.c}));
+$('hz').oninput=e=>{$('hzv').textContent=e.target.value+' Hz';send({cmd:'speed',value:+e.target.value})};
+$('file').onchange=async e=>{const file=e.target.files[0];if(!file)return;const r=await fetch('/api/upload',{method:'POST',body:file});if(!r.ok)$('err').textContent=(await r.json()).detail;e.target.value=''};
+addEventListener('keydown',e=>{const c={s:'step',r:'run',p:'pause',t:'reset'}[e.key.toLowerCase()];if(c&&!e.ctrlKey&&!e.metaKey)send({cmd:c})});
+connect();ports();
+</script></body></html>
