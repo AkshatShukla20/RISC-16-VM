@@ -15,3 +15,4 @@ cd firmware
 cmake --preset Debug
 cmake --build --preset Debug
 STM32_Programmer_CLI -c port=SWD -w build\Debug\firmware.elf -v -rst
+```
